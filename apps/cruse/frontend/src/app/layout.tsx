@@ -4,6 +4,8 @@ import { useMemo } from 'react';
 import { ThemeProvider, createTheme, CssBaseline } from '@mui/material';
 import { LocalizationProvider } from '@mui/x-date-pickers';
 import { AdapterDayjs } from '@mui/x-date-pickers/AdapterDayjs';
+import { ClerkProvider } from '@clerk/nextjs';
+import { dark } from '@clerk/themes';
 import { useCruseStore } from '@/store/cruseStore';
 import './globals.css';
 
@@ -133,21 +135,47 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
   );
 
   return (
-    <html lang="en" data-theme={darkMode ? 'dark' : 'light'}>
-      <head>
-        <link
-          rel="stylesheet"
-          href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&display=swap"
-        />
-      </head>
-      <body>
-        <ThemeProvider theme={theme}>
-          <CssBaseline />
-          <LocalizationProvider dateAdapter={AdapterDayjs}>
-            {children}
-          </LocalizationProvider>
-        </ThemeProvider>
-      </body>
-    </html>
+    <ClerkProvider
+      appearance={{
+        baseTheme: darkMode ? dark : undefined,
+        variables: {
+          colorBackground: darkMode ? '#1e293b' : '#ffffff',
+          colorInputBackground: darkMode ? '#334155' : '#ffffff',
+          colorInputText: darkMode ? '#f1f5f9' : '#0f172a',
+          colorText: darkMode ? '#e2e8f0' : '#0f172a',
+          colorPrimary: '#3b82f6',
+        },
+        elements: {
+          formFieldInput: {
+            backgroundColor: darkMode ? '#334155' : '#ffffff',
+            color: darkMode ? '#f1f5f9' : '#0f172a',
+            borderColor: darkMode ? 'rgba(255,255,255,0.2)' : 'rgba(0,0,0,0.15)',
+          },
+          otpCodeFieldInput: {
+            backgroundColor: darkMode ? '#334155' : '#ffffff',
+            color: darkMode ? '#f1f5f9' : '#0f172a',
+            borderColor: darkMode ? 'rgba(255,255,255,0.2)' : 'rgba(0,0,0,0.15)',
+          },
+        },
+      }}
+    >
+      <html lang="en" data-theme={darkMode ? 'dark' : 'light'}>
+        <head>
+          <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+          <link
+            rel="stylesheet"
+            href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&display=swap"
+          />
+        </head>
+        <body>
+          <ThemeProvider theme={theme}>
+            <CssBaseline />
+            <LocalizationProvider dateAdapter={AdapterDayjs}>
+              {children}
+            </LocalizationProvider>
+          </ThemeProvider>
+        </body>
+      </html>
+    </ClerkProvider>
   );
 }

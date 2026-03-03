@@ -30,7 +30,10 @@ export function AgentActivityBar() {
         py: 0.75,
         zIndex: 2,
         position: 'relative',
-        overflow: 'hidden',
+        overflowX: 'auto',
+        scrollbarWidth: 'none',
+        '&::-webkit-scrollbar': { display: 'none' },
+        flexWrap: 'nowrap',
       }}
     >
       <Typography variant="caption" sx={{ color: 'text.secondary', fontWeight: 500, mr: 0.5 }}>

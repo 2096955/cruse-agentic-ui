@@ -41,6 +41,8 @@ interface CruseState {
   // Connection
   isConnected: boolean;
   connectionError: string | null;
+  isReconnecting: boolean;
+  reconnectAttempt: number;
 
   // Debug monitor
   debugDrawerOpen: boolean;
@@ -53,6 +55,15 @@ interface CruseState {
   networkDrawerOpen: boolean;
   connectivityData: ConnectivityData | null;
   connectivityLoading: boolean;
+
+  // Loading
+  isSessionCreating: boolean;
+  isSystemsLoading: boolean;
+
+  // Rate limiting
+  rateLimitRemaining: number | null;
+  rateLimitTotal: number | null;
+  rateLimitResetAt: string | null;
 
   // UI
   darkMode: boolean;
@@ -79,6 +90,8 @@ interface CruseState {
   setAgentActivity: (activity: AgentActivity) => void;
   setIsConnected: (connected: boolean) => void;
   setConnectionError: (error: string | null) => void;
+  setIsReconnecting: (reconnecting: boolean) => void;
+  setReconnectAttempt: (attempt: number) => void;
   toggleDarkMode: () => void;
   setPendingInput: (input: string | null) => void;
   setWidgetSubmitted: (submitted: boolean) => void;
@@ -90,6 +103,11 @@ interface CruseState {
   toggleNetworkDrawer: () => void;
   setConnectivityData: (data: ConnectivityData | null) => void;
   setConnectivityLoading: (loading: boolean) => void;
+  setIsSessionCreating: (creating: boolean) => void;
+  setIsSystemsLoading: (loading: boolean) => void;
+  setRateLimitRemaining: (remaining: number | null) => void;
+  setRateLimitTotal: (total: number | null) => void;
+  setRateLimitResetAt: (resetAt: string | null) => void;
   setTourStep: (step: number) => void;
   endTour: () => void;
   reset: () => void;
@@ -109,6 +127,8 @@ const initialState = {
   agentActivity: { status: 'idle' as const, agents: [] },
   isConnected: false,
   connectionError: null,
+  isReconnecting: false,
+  reconnectAttempt: 0,
   debugDrawerOpen: false,
   debugTraceEntries: [],
   debugLogEntries: [],
@@ -117,6 +137,11 @@ const initialState = {
   networkDrawerOpen: false,
   connectivityData: null,
   connectivityLoading: false,
+  isSessionCreating: false,
+  isSystemsLoading: false,
+  rateLimitRemaining: null,
+  rateLimitTotal: null,
+  rateLimitResetAt: null,
   darkMode: true,
   pendingInput: null,
   widgetSubmitted: false,
@@ -149,6 +174,8 @@ export const useCruseStore = create<CruseState>((set) => ({
 
   setIsConnected: (connected) => set({ isConnected: connected }),
   setConnectionError: (error) => set({ connectionError: error }),
+  setIsReconnecting: (reconnecting) => set({ isReconnecting: reconnecting }),
+  setReconnectAttempt: (attempt) => set({ reconnectAttempt: attempt }),
 
   toggleDarkMode: () => set((state) => ({ darkMode: !state.darkMode })),
   setPendingInput: (input) => set({ pendingInput: input }),
@@ -176,6 +203,13 @@ export const useCruseStore = create<CruseState>((set) => ({
     set((state) => ({ networkDrawerOpen: !state.networkDrawerOpen })),
   setConnectivityData: (data) => set({ connectivityData: data }),
   setConnectivityLoading: (loading) => set({ connectivityLoading: loading }),
+
+  setIsSessionCreating: (creating) => set({ isSessionCreating: creating }),
+  setIsSystemsLoading: (loading) => set({ isSystemsLoading: loading }),
+
+  setRateLimitRemaining: (remaining) => set({ rateLimitRemaining: remaining }),
+  setRateLimitTotal: (total) => set({ rateLimitTotal: total }),
+  setRateLimitResetAt: (resetAt) => set({ rateLimitResetAt: resetAt }),
 
   setTourStep: (step) => set({ tourStep: step }),
   endTour: () => set({ tourActive: false, tourStep: 0 }),

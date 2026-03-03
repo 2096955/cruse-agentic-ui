@@ -4,9 +4,12 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { Box, Typography, IconButton } from '@mui/material';
 import { Close as CloseIcon, CheckCircle as CheckIcon } from '@mui/icons-material';
 import { motion, AnimatePresence } from 'framer-motion';
+import DOMPurify from 'dompurify';
 import { useCruseStore } from '@/store/cruseStore';
 import { DynamicIcon } from '@/components/widget/DynamicIcon';
 import { SchemaForm } from '@/components/widget/SchemaForm';
+import { WizardWidget } from '@/components/widget/WizardWidget';
+import type { WizardDefinition } from '@/types/wizard';
 
 export function WidgetCard() {
   const widgetSchema = useCruseStore((s) => s.widgetSchema);
@@ -55,14 +58,19 @@ export function WidgetCard() {
         <form
           id="cruse-legacy-form"
           onSubmit={(e) => e.preventDefault()}
-          dangerouslySetInnerHTML={{ __html: (widgetSchema as any)._html }}
+          dangerouslySetInnerHTML={{ __html: DOMPurify.sanitize((widgetSchema as any)._html) }}
           style={{ all: 'initial', fontFamily: 'inherit' }}
         />
       </Box>
     );
   }
 
-  const { title, description, icon, color, schema } = widgetSchema;
+  // Detect wizard-style definitions
+  const isWizard = 'wizard' in widgetSchema && (widgetSchema as Record<string, unknown>).wizard === true;
+  const wizardDef = isWizard ? (widgetSchema as unknown as WizardDefinition) : null;
+
+  const { title, description, icon, color } = widgetSchema;
+  const schema = isWizard ? undefined : widgetSchema.schema;
   const headerColor = color || '#3b82f6';
   lastColorRef.current = headerColor;
 
@@ -120,7 +128,9 @@ export function WidgetCard() {
 
       {/* Form body */}
       <Box sx={{ p: 2, bgcolor: 'background.paper', borderRadius: '0 0 16px 16px' }}>
-        {schema ? (
+        {wizardDef ? (
+          <WizardWidget definition={wizardDef} />
+        ) : schema ? (
           <>
             <SchemaForm schema={schema} formData={widgetFormData} onChange={handleChange} />
             <Typography variant="caption" color="text.secondary" sx={{ mt: 1, display: 'block' }}>

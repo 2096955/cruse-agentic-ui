@@ -10,6 +10,8 @@
     "lint": "next lint"
   },
   "dependencies": {
+    "@clerk/nextjs": "^6.39.0",
+    "@clerk/themes": "^2.4.57",
     "@emotion/cache": "11.14.0",
     "@emotion/react": "11.14.0",
     "@emotion/styled": "11.14.1",
@@ -20,7 +22,9 @@
     "@rjsf/mui": "5.24.13",
     "@rjsf/utils": "5.24.13",
     "@rjsf/validator-ajv8": "5.24.13",
+    "@types/dompurify": "^3.0.5",
     "dayjs": "1.11.19",
+    "dompurify": "^3.3.1",
     "framer-motion": "11.18.2",
     "next": "14.2.35",
     "react": "18.3.1",

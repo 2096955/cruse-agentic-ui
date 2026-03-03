@@ -16,8 +16,20 @@
 
 import collections
 import logging
+import re
 import threading
 from time import time
+
+# Patterns that indicate sensitive content that should not be streamed to clients
+_SENSITIVE_PATTERNS = re.compile(
+    r"(api[_-]?key|secret|password|passwd|token|credential|authorization|fernet"
+    r"|private.?key|access.?key|client.?secret|signing.?key|connection.?string"
+    r"|DATABASE_URL|Bearer ey)"
+    r"|Traceback \(most recent call last\)"
+    r"|File \"/"       # Unix-style traceback paths
+    r"|File \"[A-Z]:", # Windows-style traceback paths
+    re.IGNORECASE,
+)
 
 
 class LogRingBuffer(logging.Handler):
@@ -28,16 +40,28 @@ class LogRingBuffer(logging.Handler):
         self._buffer: collections.deque = collections.deque(maxlen=maxlen)
         self._lock = threading.Lock()
 
+    @staticmethod
+    def _is_sensitive(message: str) -> bool:
+        """Check if a log message contains sensitive information."""
+        return bool(_SENSITIVE_PATTERNS.search(message))
+
     def emit(self, record: logging.LogRecord):
         """Append a structured log entry to the ring buffer.
 
+        Filters out entries that may contain sensitive data such as API keys,
+        stack traces with file paths, or credentials.
+
         :param record: The log record to capture.
         """
+        message = self.format(record)
+        if self._is_sensitive(message):
+            return
+
         entry = {
             "timestamp": time(),
             "level": record.levelname,
             "logger": record.name,
-            "message": self.format(record),
+            "message": message,
         }
         with self._lock:
             self._buffer.append(entry)

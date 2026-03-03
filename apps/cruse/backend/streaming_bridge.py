@@ -57,6 +57,7 @@ async def process_chat_message(
     cruse_session: CruseSession,
     user_input: str,
     log_buffer: LogRingBuffer | None = None,
+    db_session=None,
 ):
     """Process a user message through the CRUSE agent and stream results to the WebSocket.
 
@@ -68,8 +69,19 @@ async def process_chat_message(
     :param cruse_session: The active CRUSE session.
     :param user_input: The user's message text.
     :param log_buffer: Optional log ring buffer for server log streaming.
+    :param db_session: Optional async DB session for persisting messages.
     """
     await send_event(websocket, ServerEventType.AGENT_ACTIVITY, {"status": "thinking", "agents": ["cruse"]})
+
+    # ── Persist user message to DB ──
+    if db_session is not None:
+        try:
+            from apps.cruse.backend.database.repositories.message_repo import MessageRepo
+            repo = MessageRepo(db_session)
+            await repo.create(cruse_session.session_id, "user", user_input)
+            await db_session.commit()
+        except Exception:
+            logger.warning("Failed to persist user message for session %s", cruse_session.session_id, exc_info=True)
 
     try:
         # Run the synchronous chat call in a thread pool.
@@ -106,6 +118,7 @@ async def process_chat_message(
 
         # Parse the response into structured blocks
         blocks = parse_response_blocks(response)
+        has_gui_block = any(kind in ("gui_json", "gui_html") for kind, _ in blocks)
 
         for kind, content in blocks:
             if kind == "say":
@@ -116,8 +129,34 @@ async def process_chat_message(
                 # Legacy HTML fallback - send as widget with raw HTML marker
                 await send_event(websocket, ServerEventType.WIDGET_SCHEMA, {"_html": content})
 
-    except Exception:
+        # If no gui block was emitted, explicitly clear any stale widget (#90)
+        if not has_gui_block:
+            await send_event(websocket, ServerEventType.WIDGET_SCHEMA, {"display": False})
+
+    except asyncio.TimeoutError:
+        logger.warning("Chat message timed out for session %s", cruse_session.session_id)
+        await send_event(websocket, ServerEventType.ERROR, {
+            "message": "The AI agent took too long to respond. Please try again.",
+            "category": "llm_timeout",
+            "retryable": True,
+        })
+    except Exception as exc:
         logger.exception("Error processing chat message")
-        await send_event(websocket, ServerEventType.ERROR, {"message": "An error occurred processing your message"})
+        category = "unknown"
+        message = "An error occurred processing your message"
+        retryable = True
+        exc_str = str(exc).lower()
+        if "token" in exc_str or "context length" in exc_str or "context_length" in exc_str:
+            category = "token_limit"
+            message = "The conversation is too long. Please start a new chat."
+            retryable = False
+        elif "timeout" in exc_str or "timed out" in exc_str:
+            category = "llm_timeout"
+            message = "The AI agent took too long to respond. Please try again."
+        await send_event(websocket, ServerEventType.ERROR, {
+            "message": message,
+            "category": category,
+            "retryable": retryable,
+        })
 
     await send_event(websocket, ServerEventType.DONE)

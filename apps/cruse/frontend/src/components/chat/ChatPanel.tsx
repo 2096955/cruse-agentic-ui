@@ -11,6 +11,7 @@ import 'highlight.js/styles/github-dark-dimmed.css';
 import { useCruseStore } from '@/store/cruseStore';
 import { TypingIndicator } from '@/components/chat/TypingIndicator';
 import { WelcomeHero } from '@/components/landing/WelcomeHero';
+import { ChatSkeleton } from '@/components/common/SkeletonLoader';
 
 function formatTimestamp(ts: number): string {
   const diff = Math.floor((Date.now() - ts) / 1000);
@@ -28,6 +29,7 @@ export function ChatPanel() {
   const sessionId = useCruseStore((s) => s.sessionId);
   const sampleQueries = useCruseStore((s) => s.sampleQueries);
   const setPendingInput = useCruseStore((s) => s.setPendingInput);
+  const isSessionCreating = useCruseStore((s) => s.isSessionCreating);
   const scrollRef = useRef<HTMLDivElement>(null);
 
   // Auto-scroll to bottom on new messages
@@ -39,6 +41,14 @@ export function ChatPanel() {
 
   if (!sessionId) {
     return <WelcomeHero />;
+  }
+
+  if (isSessionCreating) {
+    return (
+      <Box sx={{ flex: 1, overflow: 'auto', p: 2 }}>
+        <ChatSkeleton />
+      </Box>
+    );
   }
 
   return (

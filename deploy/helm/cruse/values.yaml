@@ -1,0 +1,52 @@
+backend:
+  replicaCount: 1
+  image:
+    repository: cruse-backend
+    tag: latest
+    pullPolicy: IfNotPresent
+  port: 5001
+  resources:
+    requests:
+      memory: "512Mi"
+      cpu: "250m"
+    limits:
+      memory: "2Gi"
+      cpu: "1000m"
+  env:
+    AGENT_MANIFEST_FILE: "registries/manifest.hocon"
+    AGENT_TOOL_PATH: "coded_tools"
+
+frontend:
+  replicaCount: 1
+  image:
+    repository: cruse-frontend
+    tag: latest
+    pullPolicy: IfNotPresent
+  port: 3000
+  resources:
+    requests:
+      memory: "256Mi"
+      cpu: "100m"
+    limits:
+      memory: "512Mi"
+      cpu: "500m"
+  env:
+    NEXT_PUBLIC_API_URL: ""
+    NEXT_PUBLIC_WS_URL: ""
+
+ingress:
+  enabled: false
+  className: nginx
+  hosts:
+    - host: cruse.example.com
+      paths:
+        - path: /
+          pathType: Prefix
+  tls: []
+
+secrets:
+  openaiApiKey: ""
+  anthropicApiKey: ""
+  clerkPublishableKey: ""
+  clerkSecretKey: ""
+  databaseUrl: ""

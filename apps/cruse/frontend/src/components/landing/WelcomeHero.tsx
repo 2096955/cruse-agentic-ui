@@ -2,7 +2,7 @@
 
 import { Box, Typography } from '@mui/material';
 import { Hub, Psychology, Widgets, Speed } from '@mui/icons-material';
-import { motion } from 'framer-motion';
+import { motion, useReducedMotion } from 'framer-motion';
 import { useCruseStore } from '@/store/cruseStore';
 
 const spring = { type: 'spring' as const, stiffness: 300, damping: 30 };
@@ -31,22 +31,30 @@ const features = [
   },
 ];
 
-function FloatingOrbs({ darkMode }: { darkMode: boolean }) {
+function FloatingOrbs({ darkMode, shouldReduceMotion }: { darkMode: boolean; shouldReduceMotion: boolean | null }) {
   return (
     <>
       {orbConfigs.map((orb, i) => (
         <motion.div
           key={i}
-          animate={{
-            scale: [1, 1.15, 0.95, 1.05, 1],
-            x: [0, 20, -15, 10, 0],
-            y: [0, -15, 20, -10, 0],
-          }}
-          transition={{
-            duration: orb.duration,
-            repeat: Infinity,
-            ease: 'easeInOut',
-          }}
+          animate={
+            shouldReduceMotion
+              ? {}
+              : {
+                  scale: [1, 1.15, 0.95, 1.05, 1],
+                  x: [0, 20, -15, 10, 0],
+                  y: [0, -15, 20, -10, 0],
+                }
+          }
+          transition={
+            shouldReduceMotion
+              ? {}
+              : {
+                  duration: orb.duration,
+                  repeat: Infinity,
+                  ease: 'easeInOut',
+                }
+          }
           style={{
             position: 'absolute',
             left: orb.x,
@@ -188,6 +196,7 @@ function FeatureCard({
 
 export function WelcomeHero() {
   const darkMode = useCruseStore((s) => s.darkMode);
+  const shouldReduceMotion = useReducedMotion();
 
   return (
     <Box
@@ -200,7 +209,7 @@ export function WelcomeHero() {
         overflow: 'hidden',
       }}
     >
-      <FloatingOrbs darkMode={darkMode} />
+      <FloatingOrbs darkMode={darkMode} shouldReduceMotion={shouldReduceMotion} />
 
       <Box
         sx={{
@@ -225,6 +234,7 @@ export function WelcomeHero() {
             variant="h3"
             sx={{
               fontWeight: 700,
+              fontSize: { xs: '1.75rem', sm: '2.5rem', md: '3rem' },
               background: 'linear-gradient(90deg, #3b82f6, #8b5cf6, #3b82f6)',
               backgroundSize: '200% auto',
               backgroundClip: 'text',

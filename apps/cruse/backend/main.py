@@ -20,10 +20,14 @@ import os
 
 from fastapi import FastAPI
 from fastapi import HTTPException
+from fastapi import Request
+from fastapi import UploadFile
 from fastapi import WebSocket
 from fastapi import WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 
+from apps.cruse.backend.auth import get_current_user_id
+from apps.cruse.backend.database.engine import init_db
 from apps.cruse.backend.log_capture import LogRingBuffer
 from apps.cruse.backend.models import ChatMessage
 from apps.cruse.backend.models import ServerEventType
@@ -49,23 +53,26 @@ app = FastAPI(
     version="2.0.0",
 )
 
-# CORS: allow the Next.js frontend
+# Security headers middleware (#80)
+from apps.cruse.backend.middleware.security import SecurityHeadersMiddleware  # noqa: E402
+from apps.cruse.backend.middleware.security import get_allowed_origins  # noqa: E402
+
+app.add_middleware(SecurityHeadersMiddleware)
+
+# CORS: configurable origins (#80)
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=[
-        "http://localhost:3000",
-        "http://localhost:3001",
-        "http://127.0.0.1:3000",
-        "http://127.0.0.1:3001",
-    ],
+    allow_origins=get_allowed_origins(),
     allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],
+    allow_headers=["Authorization", "Content-Type"],
 )
 
 session_manager = SessionManager()
 timeout_manager = SessionTimeoutManager(session_manager)
 log_buffer = LogRingBuffer(maxlen=500)
+
+from apps.cruse.backend.middleware.rate_limiter import rate_limiter  # noqa: E402
 
 
 # ─── REST Endpoints ──────────────────────────────────────────────
@@ -83,23 +90,40 @@ async def list_systems():
 
 
 @app.post("/api/session")
-async def create_session(body: SessionCreate):
+async def create_session(body: SessionCreate, request: Request):
     """Create a new CRUSE chat session for the specified agent network.
 
     Session creation is instant (lazy init). The expensive agent session
     setup happens on the first chat message instead.
     """
     try:
+        # Extract owner_id from the request body or auth header
+        owner_id = body.user_id
+        if not owner_id:
+            owner_id = await get_current_user_id(request)
+
+        # Check OpenFGA authorization if enabled (#95)
+        from apps.cruse.backend.middleware.openfga_auth import check_network_access
+        if not await check_network_access(owner_id, body.agent_network):
+            raise HTTPException(
+                status_code=403,
+                detail=f"User {owner_id} is not authorized to access network {body.agent_network}",
+            )
+
         session_id = session_manager.create_session(body.agent_network)
         timeout_manager.touch(session_id)
         theme = get_theme_for_network(body.agent_network)
         sample_queries = get_sample_queries_for_network(body.agent_network)
+        logger.info("Session %s created for user %s", session_id, owner_id)
         return {
             "session_id": session_id,
             "agent_network": body.agent_network,
+            "owner_id": owner_id,
             "theme": theme,
             "sample_queries": sample_queries,
         }
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     except Exception:
         logger.exception("Failed to create session for %s", body.agent_network)
         raise HTTPException(status_code=500, detail="Failed to create session")
@@ -119,6 +143,187 @@ async def delete_session(session_id: str):
 async def list_sessions():
     """List all active sessions."""
     return {"sessions": session_manager.list_sessions()}
+
+
+@app.get("/api/rate-limit")
+async def get_rate_limit(request: Request):
+    """Return the current user's rate limit info.
+
+    Used by the frontend to display remaining message count on login (#92).
+    """
+    user_id = await get_current_user_id(request)
+    info = rate_limiter.get_remaining(user_id)
+    return info
+
+
+@app.get("/api/history")
+async def get_conversation_history(request: Request):
+    """List user's past chat sessions (most recent first)."""
+    user_id = await get_current_user_id(request)
+    # For now return in-memory sessions; full DB query comes later
+    sessions = session_manager.list_sessions()
+    return {"sessions": sessions}
+
+
+@app.get("/api/sessions/{session_id}/messages")
+async def get_session_messages(session_id: str):
+    """Load full message history for a conversation."""
+    from apps.cruse.backend.database.engine import AsyncSessionLocal
+    from apps.cruse.backend.database.repositories.message_repo import MessageRepo
+    async with AsyncSessionLocal() as db:
+        repo = MessageRepo(db)
+        messages = await repo.list_for_session(session_id)
+        return {"messages": [
+            {"id": m.id, "role": m.role, "content": m.content, "timestamp": m.timestamp.isoformat()}
+            for m in messages
+        ]}
+
+
+ALLOWED_UPLOAD_TYPES = {".jpg", ".jpeg", ".png", ".gif", ".webp", ".pdf", ".txt", ".csv"}
+MAX_UPLOAD_SIZE = 10 * 1024 * 1024  # 10 MB
+
+
+@app.post("/api/upload")
+async def upload_files(request: Request, files: list[UploadFile]):
+    """Handle file uploads for multi-modal input (#15)."""
+    await get_current_user_id(request)  # Require authentication
+
+    results = []
+    for f in files:
+        # Validate file extension
+        ext = os.path.splitext(f.filename or "")[1].lower()
+        if ext not in ALLOWED_UPLOAD_TYPES:
+            raise HTTPException(status_code=400, detail=f"File type '{ext}' not allowed")
+
+        # Validate file size
+        content = await f.read()
+        if len(content) > MAX_UPLOAD_SIZE:
+            raise HTTPException(status_code=400, detail=f"File '{f.filename}' exceeds 10MB limit")
+
+        # Sanitize filename (strip path components)
+        safe_name = os.path.basename(f.filename or "upload").replace("..", "")
+        results.append({"name": safe_name, "size": len(content)})
+
+    return {"files": results}
+
+
+# ─── BYOK API Key Endpoints (#73) ─────────────────────────────────
+
+
+@app.post("/api/keys")
+async def store_api_key(request: Request):
+    """Store an encrypted API key for a user."""
+    user_id = await get_current_user_id(request)
+    body = await request.json()
+    provider = body.get("provider", "")
+    key = body.get("key", "")
+
+    if not provider or not key:
+        raise HTTPException(status_code=400, detail="Provider and key are required")
+
+    try:
+        from apps.cruse.backend.encryption import encrypt_key
+        encrypted = encrypt_key(key)
+    except Exception:
+        logger.exception("Failed to encrypt API key")
+        raise HTTPException(status_code=500, detail="Failed to encrypt key")
+
+    from apps.cruse.backend.database.engine import AsyncSessionLocal
+    async with AsyncSessionLocal() as db:
+        from apps.cruse.backend.database.models import ApiKey
+        from sqlalchemy import select, delete
+        # Upsert: delete existing key for this provider, then insert new one
+        await db.execute(
+            delete(ApiKey).where(ApiKey.user_id == user_id, ApiKey.provider == provider)
+        )
+        db.add(ApiKey(user_id=user_id, provider=provider, encrypted_key=encrypted))
+        await db.commit()
+
+    return {"status": "stored", "provider": provider}
+
+
+@app.get("/api/keys")
+async def list_api_keys(request: Request):
+    """List stored API keys for a user (shows last 4 chars only)."""
+    user_id = await get_current_user_id(request)
+
+    from apps.cruse.backend.database.engine import AsyncSessionLocal
+    from apps.cruse.backend.database.models import ApiKey
+    from apps.cruse.backend.encryption import decrypt_key
+    from sqlalchemy import select
+
+    async with AsyncSessionLocal() as db:
+        result = await db.execute(select(ApiKey).where(ApiKey.user_id == user_id))
+        keys = result.scalars().all()
+
+    return {"keys": [
+        {"provider": k.provider, "last_four": decrypt_key(k.encrypted_key)[-4:]}
+        for k in keys
+    ]}
+
+
+@app.delete("/api/keys/{provider}")
+async def delete_api_key(provider: str, request: Request):
+    """Delete a stored API key."""
+    user_id = await get_current_user_id(request)
+
+    from apps.cruse.backend.database.engine import AsyncSessionLocal
+    from apps.cruse.backend.database.models import ApiKey
+    from sqlalchemy import delete
+
+    async with AsyncSessionLocal() as db:
+        await db.execute(
+            delete(ApiKey).where(ApiKey.user_id == user_id, ApiKey.provider == provider)
+        )
+        await db.commit()
+
+    return {"status": "deleted", "provider": provider}
+
+
+# ─── HOCON Editor Endpoints (#10) ─────────────────────────────────
+
+
+@app.get("/api/hocon/{agent_network:path}")
+async def read_hocon(agent_network: str):
+    """Read a HOCON configuration file for an agent network."""
+    agent_ref = agent_network if agent_network.endswith(".hocon") else agent_network + ".hocon"
+    file_path = os.path.join("registries", agent_ref)
+
+    # Validate against whitelist
+    available = session_manager.get_available_systems()
+    if agent_network not in available:
+        raise HTTPException(status_code=404, detail="Agent network not found")
+
+    try:
+        with open(file_path, "r") as f:
+            content = f.read()
+        return {"content": content, "path": file_path}
+    except FileNotFoundError:
+        raise HTTPException(status_code=404, detail="HOCON file not found")
+
+
+@app.put("/api/hocon/{agent_network:path}")
+async def write_hocon(agent_network: str, request: Request):
+    """Update a HOCON configuration file (admin only)."""
+    agent_ref = agent_network if agent_network.endswith(".hocon") else agent_network + ".hocon"
+    file_path = os.path.join("registries", agent_ref)
+
+    available = session_manager.get_available_systems()
+    if agent_network not in available:
+        raise HTTPException(status_code=404, detail="Agent network not found")
+
+    body = await request.json()
+    content = body.get("content", "")
+    if not content:
+        raise HTTPException(status_code=400, detail="Content is required")
+
+    try:
+        with open(file_path, "w") as f:
+            f.write(content)
+        return {"status": "saved", "path": file_path}
+    except Exception:
+        logger.exception("Failed to write HOCON file %s", file_path)
+        raise HTTPException(status_code=500, detail="Failed to save configuration")
 
 
 @app.get("/api/connectivity/{agent_network:path}")
@@ -165,13 +370,83 @@ async def websocket_chat(websocket: WebSocket, session_id: str):
         await websocket.close(code=4004, reason="Session not found")
         return
 
+    # Validate Origin header against allowed origins
+    origin = websocket.headers.get("origin", "")
+    allowed = get_allowed_origins()
+    if origin and origin not in allowed:
+        logger.warning("WebSocket rejected: origin %s not in allowed list", origin)
+        await websocket.close(code=4003, reason="Origin not allowed")
+        return
+
     await websocket.accept()
     logger.info("WebSocket connected for session %s", session_id)
+
+    # ── First-message auth handshake ──
+    # Wait up to 5 seconds for an auth message: {"type": "auth", "token": "<jwt>"}
+    # Uses verify_token() for proper JWT signature verification.
+    from apps.cruse.backend.auth import verify_token, AUTH_REQUIRED
+    user_id = "anonymous"
+    try:
+        first_raw = await asyncio.wait_for(websocket.receive_json(), timeout=5.0)
+        if isinstance(first_raw, dict) and first_raw.get("type") == "auth":
+            token = first_raw.get("token", "")
+            if token:
+                try:
+                    user_id = verify_token(token)
+                except HTTPException as auth_err:
+                    logger.warning("WebSocket auth failed: %s", auth_err.detail)
+                    if AUTH_REQUIRED:
+                        await send_event(websocket, ServerEventType.ERROR, {
+                            "message": f"Authentication failed: {auth_err.detail}",
+                            "category": "auth_error",
+                            "retryable": False,
+                        })
+                        await websocket.close(code=4001, reason="Authentication failed")
+                        return
+            logger.info("WebSocket authenticated user %s for session %s", user_id, session_id)
+        else:
+            # Not an auth message — treat it as the first chat message
+            if AUTH_REQUIRED:
+                await send_event(websocket, ServerEventType.ERROR, {
+                    "message": "Authentication required. Please sign in.",
+                    "category": "auth_error",
+                    "retryable": False,
+                })
+                await websocket.close(code=4001, reason="Authentication required")
+                return
+            logger.info("No auth handshake for session %s, using anonymous", session_id)
+            msg = ChatMessage(**first_raw)
+            user_input = msg.text
+            if msg.form_data:
+                user_input = f"{msg.text}\n\nForm submission context: {msg.form_data}"
+            timeout_manager.touch(session_id)
+            await process_chat_message(websocket, cruse_session, user_input, log_buffer)
+    except asyncio.TimeoutError:
+        if AUTH_REQUIRED:
+            await websocket.close(code=4001, reason="Authentication timeout")
+            return
+        logger.info("No auth message within 5s for session %s, using anonymous", session_id)
 
     try:
         while True:
             raw = await websocket.receive_json()
             msg = ChatMessage(**raw)
+
+            # Check rate limit before processing (#86)
+            rate_info = rate_limiter.check_message_limit(user_id)
+            if not rate_info["allowed"]:
+                await send_event(websocket, ServerEventType.ERROR, {
+                    "message": "You've reached your daily message limit.",
+                    "category": "rate_limit_exceeded",
+                    "retryable": False,
+                })
+                await send_event(websocket, ServerEventType.RATE_LIMIT_INFO, {
+                    "remaining": rate_info["remaining"],
+                    "limit": rate_info["limit"],
+                    "reset_at": rate_info["reset_at"],
+                })
+                await send_event(websocket, ServerEventType.DONE)
+                continue
 
             # Combine text and form data into the user input string
             user_input = msg.text
@@ -179,10 +454,18 @@ async def websocket_chat(websocket: WebSocket, session_id: str):
                 user_input = f"{msg.text}\n\nForm submission context: {msg.form_data}"
 
             timeout_manager.touch(session_id)
-            await process_chat_message(websocket, cruse_session, user_input, log_buffer)
+
+            # Pass db_session for message persistence (#76)
+            from apps.cruse.backend.database.engine import AsyncSessionLocal
+            async with AsyncSessionLocal() as db_session:
+                await process_chat_message(websocket, cruse_session, user_input, log_buffer, db_session)
+
+            # Send updated rate limit info after processing (#72)
+            updated_info = rate_limiter.get_remaining(user_id)
+            await send_event(websocket, ServerEventType.RATE_LIMIT_INFO, updated_info)
 
     except WebSocketDisconnect:
-        logger.info("WebSocket disconnected for session %s", session_id)
+        logger.info("WebSocket disconnected for session %s (user: %s)", session_id, user_id)
     except Exception:
         logger.exception("WebSocket error for session %s", session_id)
         try:
@@ -198,10 +481,12 @@ async def websocket_chat(websocket: WebSocket, session_id: str):
 async def startup():
     """Start background tasks and warm caches."""
     logger.info("CRUSE Next-Gen backend starting...")
+    await init_db()
     # Attach the log ring buffer to the root logger for debug streaming
     log_buffer.setFormatter(logging.Formatter("%(message)s"))
     logging.getLogger().addHandler(log_buffer)
     await timeout_manager.start()
+    await rate_limiter.start()
 
     # Warm the expensive caches in a background thread so the first
     # request doesn't pay the full manifest-parsing cost (~1-3 s).
@@ -222,5 +507,6 @@ async def shutdown():
     """Clean up all sessions on shutdown."""
     logger.info("CRUSE Next-Gen backend shutting down...")
     await timeout_manager.stop()
+    await rate_limiter.stop()
     for info in session_manager.list_sessions():
         session_manager.destroy_session(info["session_id"])

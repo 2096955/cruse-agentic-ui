@@ -118,6 +118,9 @@ code {
 }
 
 .markdown-content table {
+  display: block;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
   border-collapse: collapse;
   width: 100%;
   margin-bottom: 1em;
@@ -128,6 +131,11 @@ code {
   border: 1px solid rgba(255, 255, 255, 0.12);
   padding: 8px 12px;
   text-align: left;
+}
+
+[data-theme='light'] .markdown-content th,
+[data-theme='light'] .markdown-content td {
+  border-color: rgba(0, 0, 0, 0.12);
 }
 
 .markdown-content blockquote {

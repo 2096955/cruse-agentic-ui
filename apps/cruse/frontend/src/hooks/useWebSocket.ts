@@ -3,8 +3,16 @@ import { useCruseStore } from '@/store/cruseStore';
 import type { WidgetCardDefinition } from '@/types/widget';
 
 const WS_BASE_URL = process.env.NEXT_PUBLIC_WS_URL || 'ws://localhost:5001';
-const RECONNECT_DELAY_MS = 3000;
-const MAX_RECONNECT_ATTEMPTS = 5;
+const BASE_DELAY_MS = 1000;
+const MAX_DELAY_MS = 30000;
+const MAX_RECONNECT_ATTEMPTS = 10;
+const JITTER_FACTOR = 0.3;
+
+function getReconnectDelay(attempt: number): number {
+  const exponential = Math.min(BASE_DELAY_MS * Math.pow(2, attempt), MAX_DELAY_MS);
+  const jitter = exponential * JITTER_FACTOR * Math.random();
+  return exponential + jitter;
+}
 
 interface ServerEvent {
   type: string;
@@ -28,6 +36,11 @@ export function useWebSocket() {
   const setAgentActivity = useCruseStore((s) => s.setAgentActivity);
   const addTraceEntry = useCruseStore((s) => s.addTraceEntry);
   const addLogEntry = useCruseStore((s) => s.addLogEntry);
+  const setIsReconnecting = useCruseStore((s) => s.setIsReconnecting);
+  const setReconnectAttempt = useCruseStore((s) => s.setReconnectAttempt);
+  const setRateLimitRemaining = useCruseStore((s) => s.setRateLimitRemaining);
+  const setRateLimitTotal = useCruseStore((s) => s.setRateLimitTotal);
+  const setRateLimitResetAt = useCruseStore((s) => s.setRateLimitResetAt);
 
   const handleEvent = useCallback(
     (event: ServerEvent) => {
@@ -78,12 +91,21 @@ export function useWebSocket() {
           setAgentActivity({ status: 'idle', agents: [] });
           break;
 
-        case 'error':
+        case 'rate_limit_info': {
+          const info = event.data as { remaining: number; limit: number; reset_at: string };
+          setRateLimitRemaining(info.remaining);
+          setRateLimitTotal(info.limit);
+          setRateLimitResetAt(info.reset_at);
+          break;
+        }
+
+        case 'error': {
           setIsStreaming(false);
           setStreamingContent('');
-          const errData = event.data as { message?: string } | null;
+          const errData = event.data as { message?: string; category?: string; retryable?: boolean } | null;
           setConnectionError(errData?.message || 'Unknown error');
           break;
+        }
       }
     },
     [
@@ -94,6 +116,9 @@ export function useWebSocket() {
       setAgentActivity,
       setConnectionError,
       setIsStreaming,
+      setRateLimitRemaining,
+      setRateLimitTotal,
+      setRateLimitResetAt,
       setStreamingContent,
       setTheme,
       setWidgetSchema,
@@ -114,7 +139,27 @@ export function useWebSocket() {
     ws.onopen = () => {
       setIsConnected(true);
       setConnectionError(null);
+      setIsReconnecting(false);
+      setReconnectAttempt(0);
       reconnectAttempts.current = 0;
+
+      // Send auth first-message with Clerk session token
+      // The backend expects: {"type": "auth", "token": "<jwt>"}
+      // If Clerk is not configured, skip silently (dev mode allows anonymous)
+      try {
+        const win = window as any;
+        if (win.Clerk?.session) {
+          win.Clerk.session.getToken().then((token: string | null) => {
+            if (token && ws.readyState === WebSocket.OPEN) {
+              ws.send(JSON.stringify({ type: 'auth', token }));
+            }
+          }).catch(() => {
+            // Clerk not ready or no session — anonymous access
+          });
+        }
+      } catch {
+        // Clerk not available
+      }
     };
 
     ws.onmessage = (event) => {
@@ -131,13 +176,20 @@ export function useWebSocket() {
       wsRef.current = null;
 
       // Don't reconnect if closed intentionally (4xxx codes or clean close)
-      if (event.code >= 4000 || event.code === 1000) return;
+      if (event.code >= 4000 || event.code === 1000) {
+        setIsReconnecting(false);
+        return;
+      }
 
-      // Auto-reconnect
+      // Auto-reconnect with exponential backoff
       if (reconnectAttempts.current < MAX_RECONNECT_ATTEMPTS) {
+        setIsReconnecting(true);
+        const delay = getReconnectDelay(reconnectAttempts.current);
         reconnectAttempts.current++;
-        reconnectTimer.current = setTimeout(connect, RECONNECT_DELAY_MS);
+        setReconnectAttempt(reconnectAttempts.current);
+        reconnectTimer.current = setTimeout(connect, delay);
       } else {
+        setIsReconnecting(false);
         setConnectionError('Connection lost. Please refresh the page.');
       }
     };
@@ -147,7 +199,7 @@ export function useWebSocket() {
     };
 
     wsRef.current = ws;
-  }, [sessionId, handleEvent, setIsConnected, setConnectionError]);
+  }, [sessionId, handleEvent, setIsConnected, setConnectionError, setIsReconnecting, setReconnectAttempt]);
 
   // Connect when sessionId changes
   useEffect(() => {

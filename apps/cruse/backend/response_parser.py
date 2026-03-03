@@ -16,16 +16,54 @@
 
 import json
 import logging
+import re
 from typing import Any
 
 logger = logging.getLogger(__name__)
 
 
+def _repair_json(content: str) -> Any:
+    """Attempt basic repairs on malformed JSON from LLM output.
+
+    Common LLM JSON errors:
+    1. Trailing commas before } or ]
+    2. Single quotes instead of double quotes (when no double quotes present)
+    3. Missing closing braces/brackets
+
+    :param content: The raw string to attempt repair on.
+    :return: Parsed JSON object if repair succeeds, None otherwise.
+    """
+    repaired = content.strip()
+
+    # Remove trailing commas before } or ]
+    repaired = re.sub(r",\s*([}\]])", r"\1", repaired)
+
+    # Replace single quotes with double quotes if no double quotes present
+    if '"' not in repaired and "'" in repaired:
+        repaired = repaired.replace("'", '"')
+
+    # Try to fix missing closing braces/brackets
+    open_braces = repaired.count("{") - repaired.count("}")
+    open_brackets = repaired.count("[") - repaired.count("]")
+    if open_braces > 0:
+        repaired += "}" * open_braces
+    if open_brackets > 0:
+        repaired += "]" * open_brackets
+
+    try:
+        result = json.loads(repaired)
+        logger.info("JSON parse succeeded after repair")
+        return result
+    except (json.JSONDecodeError, TypeError):
+        return None
+
+
 def try_parse_json(content: str) -> Any:
-    """Attempt to parse a string as JSON.
+    """Attempt to parse a string as JSON with repair fallback.
 
     Tries the raw content first, then strips markdown code fences
     (```json ... ```) which LLMs sometimes wrap around JSON output.
+    If both fail, applies deterministic repair heuristics.
 
     :param content: The string to attempt JSON parsing on.
     :return: Parsed JSON object if successful, None otherwise.
@@ -46,9 +84,13 @@ def try_parse_json(content: str) -> Any:
             try:
                 return json.loads(inner)
             except (json.JSONDecodeError, TypeError):
-                pass
+                # Try repair on the inner content too
+                repaired = _repair_json(inner)
+                if repaired is not None:
+                    return repaired
 
-    return None
+    # Try deterministic repair heuristics as last resort
+    return _repair_json(content)
 
 
 def parse_response_blocks(response: str) -> list[tuple[str, Any]]:

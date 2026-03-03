@@ -1,9 +1,10 @@
 'use client';
 
-import { useCallback } from 'react';
+import { useCallback, useState } from 'react';
 import {
   AppBar,
   Badge,
+  CircularProgress,
   Toolbar,
   Tooltip,
   Typography,
@@ -14,6 +15,8 @@ import {
   Button,
   Box,
   Chip,
+  useTheme,
+  useMediaQuery,
 } from '@mui/material';
 import {
   AccountTree,
@@ -22,9 +25,16 @@ import {
   LightMode,
   Add as AddIcon,
   Hub as HubIcon,
+  Settings as SettingsIcon,
+  History as HistoryIcon,
 } from '@mui/icons-material';
 import type { SelectChangeEvent } from '@mui/material';
+import { UserButton } from '@clerk/nextjs';
 import { useCruseStore } from '@/store/cruseStore';
+import { RateLimitBadge } from '@/components/common/RateLimitBadge';
+import { SettingsDialog } from '@/components/settings/SettingsDialog';
+import { AdminDashboard } from '@/components/admin/AdminDashboard';
+import { ConversationHistory } from '@/components/history/ConversationHistory';
 
 const API_BASE = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:5001';
 
@@ -46,21 +56,29 @@ export function Header() {
   const debugDrawerOpen = useCruseStore((s) => s.debugDrawerOpen);
   const debugUnreadCount = useCruseStore((s) => s.debugUnreadCount);
   const toggleDebugDrawer = useCruseStore((s) => s.toggleDebugDrawer);
+  const isSessionCreating = useCruseStore((s) => s.isSessionCreating);
+  const setIsSessionCreating = useCruseStore((s) => s.setIsSessionCreating);
   const networkDrawerOpen = useCruseStore((s) => s.networkDrawerOpen);
   const toggleNetworkDrawer = useCruseStore((s) => s.toggleNetworkDrawer);
 
+  const [settingsOpen, setSettingsOpen] = useState(false);
+
+  const theme = useTheme();
+  const isMobile = useMediaQuery(theme.breakpoints.down('sm'));
+
   const createSession = useCallback(
     async (network: string) => {
-      // Destroy old session if exists
-      if (sessionId) {
-        try {
-          await fetch(`${API_BASE}/api/session/${sessionId}`, { method: 'DELETE' });
-        } catch {
-          // Ignore cleanup errors
-        }
-      }
-
+      setIsSessionCreating(true);
       try {
+        // Destroy old session if exists
+        if (sessionId) {
+          try {
+            await fetch(`${API_BASE}/api/session/${sessionId}`, { method: 'DELETE' });
+          } catch {
+            // Ignore cleanup errors
+          }
+        }
+
         const res = await fetch(`${API_BASE}/api/session`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -77,9 +95,11 @@ export function Header() {
         setSampleQueries(data.sample_queries || []);
       } catch (err) {
         console.error('Failed to create session:', err);
+      } finally {
+        setIsSessionCreating(false);
       }
     },
-    [sessionId, setSessionId, setAgentNetwork, clearMessages, setWidgetSchema, setTheme, setSampleQueries]
+    [sessionId, setSessionId, setAgentNetwork, clearMessages, setWidgetSchema, setTheme, setSampleQueries, setIsSessionCreating]
   );
 
   const handleSystemChange = (event: SelectChangeEvent<string>) => {
@@ -119,6 +139,7 @@ export function Header() {
   }, {});
 
   return (
+    <>
     <AppBar
       position="static"
       elevation={0}
@@ -130,7 +151,7 @@ export function Header() {
         zIndex: 2,
       }}
     >
-      <Toolbar sx={{ gap: 2 }}>
+      <Toolbar disableGutters sx={{ px: { xs: 1, sm: 2 }, gap: { xs: 0.5, md: 2 } }}>
         {/* Logo */}
         <HubIcon sx={{ color: 'primary.main', fontSize: 28 }} />
         <Typography
@@ -141,6 +162,7 @@ export function Header() {
             WebkitBackgroundClip: 'text',
             WebkitTextFillColor: 'transparent',
             mr: 2,
+            display: { xs: 'none', sm: 'block' },
           }}
         >
           CRUSE
@@ -153,9 +175,10 @@ export function Header() {
           onChange={handleSystemChange}
           displayEmpty
           size="small"
-          disabled={isStreaming}
+          disabled={isStreaming || isSessionCreating}
           sx={{
-            minWidth: 240,
+            minWidth: { xs: 0, sm: 160, md: 240 },
+            flex: { xs: 1, md: 'none' },
             '& .MuiSelect-select': {
               py: 0.75,
             },
@@ -175,28 +198,57 @@ export function Header() {
             )),
           ])}
         </Select>
+        {isSessionCreating && <CircularProgress size={20} sx={{ ml: 1 }} />}
 
-        {/* Connection status chip */}
-        <Chip
-          size="small"
-          label={isConnected ? 'Connected' : 'Disconnected'}
-          color={isConnected ? 'success' : 'default'}
-          variant="outlined"
-          sx={{ ml: 1 }}
-        />
+        {/* Connection status: dot on xs, Chip on sm+ */}
+        {isMobile ? (
+          <Box
+            sx={{
+              width: 8,
+              height: 8,
+              borderRadius: '50%',
+              bgcolor: isConnected ? 'success.main' : 'grey.500',
+              ml: 1,
+              flexShrink: 0,
+            }}
+          />
+        ) : (
+          <Chip
+            size="small"
+            label={isConnected ? 'Connected' : 'Disconnected'}
+            color={isConnected ? 'success' : 'default'}
+            variant="outlined"
+            sx={{ ml: 1 }}
+          />
+        )}
 
         <Box sx={{ flex: 1 }} />
 
-        {/* New Chat button */}
-        <Button
-          variant="outlined"
-          startIcon={<AddIcon />}
-          onClick={handleNewChat}
-          disabled={!agentNetwork || isStreaming}
-          size="small"
-        >
-          New Chat
-        </Button>
+        {/* New Chat: icon-only on mobile, full button on desktop */}
+        {isMobile ? (
+          <Tooltip title="New Chat">
+            <span>
+              <IconButton
+                onClick={handleNewChat}
+                disabled={!agentNetwork || isStreaming || isSessionCreating}
+                size="small"
+                color="primary"
+              >
+                <AddIcon />
+              </IconButton>
+            </span>
+          </Tooltip>
+        ) : (
+          <Button
+            variant="outlined"
+            startIcon={<AddIcon />}
+            onClick={handleNewChat}
+            disabled={!agentNetwork || isStreaming || isSessionCreating}
+            size="small"
+          >
+            New Chat
+          </Button>
+        )}
 
         {/* Network visualization toggle */}
         <Tooltip title={networkDrawerOpen ? 'Close network view' : 'View agent network'}>
@@ -224,7 +276,28 @@ export function Header() {
             <DarkMode sx={{ color: '#64748b' }} />
           )}
         </IconButton>
+
+        {/* Rate limit badge */}
+        <RateLimitBadge />
+
+        {/* Settings */}
+        <Tooltip title="Settings">
+          <IconButton size="small" onClick={() => setSettingsOpen(true)}>
+            <SettingsIcon />
+          </IconButton>
+        </Tooltip>
+
+        {/* Chat history */}
+        <ConversationHistory />
+
+        {/* Admin dashboard */}
+        <AdminDashboard />
+
+        {/* User profile button (Clerk) */}
+        <UserButton afterSignOutUrl="/sign-in" />
       </Toolbar>
     </AppBar>
+    <SettingsDialog open={settingsOpen} onClose={() => setSettingsOpen(false)} />
+    </>
   );
 }

@@ -26,12 +26,13 @@ class SessionCreate(BaseModel):
     """Request body for creating a new chat session."""
 
     agent_network: str = Field(..., description="The agent network HOCON path to connect to")
+    user_id: Optional[str] = Field(None, description="Optional Clerk user ID of the session owner")
 
 
 class ChatMessage(BaseModel):
     """A chat message sent from the client."""
 
-    text: str = Field(..., description="The user's message text")
+    text: str = Field(..., min_length=1, max_length=10000, description="The user's message text")
     form_data: Optional[dict[str, Any]] = Field(None, description="Optional form data from widget submission")
 
 
@@ -45,6 +46,7 @@ class ServerEventType(str, Enum):
     AGENT_ACTIVITY = "agent_activity"
     AGENT_TRACE = "agent_trace"
     SERVER_LOG = "server_log"
+    RATE_LIMIT_INFO = "rate_limit_info"
     DONE = "done"
     ERROR = "error"
 

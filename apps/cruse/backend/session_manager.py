@@ -199,9 +199,9 @@ def _create_cruse_session(selected_agent: str):
 
     factory = _get_cached_factory()
     t1 = time.time()
-    print(f"[TIMING] _get_cached_factory took {t1 - t0:.2f}s", flush=True)
+    logger.debug("[TIMING] _get_cached_factory took %.2fs", t1 - t0)
     session = factory.create_session(connection, agent_name, host, port, local_externals_direct, metadata)
-    print(f"[TIMING] factory.create_session took {time.time() - t1:.2f}s", flush=True)
+    logger.debug("[TIMING] factory.create_session took %.2fs", time.time() - t1)
     sly_data = {"selected_agent": selected_agent_path, "agent_session": session}
 
     cruse_state_info = {
@@ -239,11 +239,11 @@ def _cruse_chat(session, state_info, user_input: str, debug_processor: DebugMess
     if debug_processor is not None:
         input_processor.get_message_processor().add_processor(debug_processor)
     t1 = time.time()
-    print(f"[TIMING] StreamingInputProcessor created in {t1 - t0:.2f}s", flush=True)
+    logger.debug("[TIMING] StreamingInputProcessor created in %.2fs", t1 - t0)
     state_info["user_input"] = user_input
     state_info = input_processor.process_once(state_info)
     t2 = time.time()
-    print(f"[TIMING] process_once() completed in {t2 - t1:.2f}s", flush=True)
+    logger.debug("[TIMING] process_once() completed in %.2fs", t2 - t1)
     last_chat_response = state_info.get("last_chat_response")
     return last_chat_response, state_info
 
@@ -282,13 +282,13 @@ class CruseSession:
                 return
             try:
                 t0 = time.time()
-                print(f"[TIMING] Eager init starting for {self.agent_network}...", flush=True)
+                logger.debug("[TIMING] Eager init starting for %s...", self.agent_network)
                 self.session, self.state_info = _create_cruse_session(self.agent_network)
                 self._initialized = True
-                print(f"[TIMING] Eager init complete for {self.agent_network} in {time.time() - t0:.2f}s", flush=True)
+                logger.debug("[TIMING] Eager init complete for %s in %.2fs", self.agent_network, time.time() - t0)
             except Exception as exc:
                 self._init_error = exc
-                print(f"[TIMING] Eager init FAILED for {self.agent_network}: {exc}", flush=True)
+                logger.debug("[TIMING] Eager init FAILED for %s: %s", self.agent_network, exc)
                 logger.exception("Eager init failed for %s", self.agent_network)
 
     def _ensure_initialized(self):
@@ -302,10 +302,10 @@ class CruseSession:
                 raise self._init_error
             # Fallback: if start_eager_init was never called
             t0 = time.time()
-            print(f"[TIMING] Fallback sync init for {self.agent_network}...", flush=True)
+            logger.debug("[TIMING] Fallback sync init for %s...", self.agent_network)
             self.session, self.state_info = _create_cruse_session(self.agent_network)
             self._initialized = True
-            print(f"[TIMING] Fallback sync init complete in {time.time() - t0:.2f}s", flush=True)
+            logger.debug("[TIMING] Fallback sync init complete in %.2fs", time.time() - t0)
 
     def chat(self, user_input: str) -> str:
         """Send a message and get the response.
@@ -316,12 +316,12 @@ class CruseSession:
         t_start = time.time()
         self._ensure_initialized()
         t_init = time.time()
-        print(f"[TIMING] _ensure_initialized took {t_init - t_start:.2f}s", flush=True)
+        logger.debug("[TIMING] _ensure_initialized took %.2fs", t_init - t_start)
         response, self.state_info = _cruse_chat(
             self.session, self.state_info, user_input, self.debug_processor,
         )
         t_end = time.time()
-        print(f"[TIMING] _cruse_chat took {t_end - t_init:.2f}s, total chat() {t_end - t_start:.2f}s", flush=True)
+        logger.debug("[TIMING] _cruse_chat took %.2fs, total chat() %.2fs", t_end - t_init, t_end - t_start)
         return response
 
     def close(self):
@@ -348,7 +348,13 @@ class SessionManager:
 
         :param agent_network: The HOCON path of the agent network to connect to.
         :return: The UUID session ID.
+        :raises ValueError: If agent_network is not in the available systems whitelist.
         """
+        # Validate against whitelist to prevent path traversal attacks
+        available = self.get_available_systems()
+        if agent_network not in available:
+            raise ValueError(f"Invalid agent network: {agent_network!r}")
+
         session_id = str(uuid.uuid4())
         cruse_session = CruseSession(session_id, agent_network)
         self._sessions[session_id] = cruse_session

@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState } from 'react';
 import { Box } from '@mui/material';
+import DOMPurify from 'dompurify';
 import type { CssDoodleTheme } from '@/types/theme';
 
 interface CssDoodleBackgroundProps {
@@ -46,8 +47,11 @@ export function CssDoodleBackground({ theme }: CssDoodleBackgroundProps) {
 
     const doodleHTML = `<css-doodle>${varsCSS ? `:doodle { ${varsCSS} }\n` : ''}${theme.rules}</css-doodle>`;
 
-    // Clear and inject
-    containerRef.current.innerHTML = doodleHTML;
+    // Clear and inject (sanitized to prevent XSS via theme rules)
+    containerRef.current.innerHTML = DOMPurify.sanitize(doodleHTML, {
+      ADD_TAGS: ['css-doodle'],
+      ADD_ATTR: ['grid', 'use'],
+    });
 
     // Trigger update on the doodle element
     const doodleEl = containerRef.current.querySelector('css-doodle') as any;

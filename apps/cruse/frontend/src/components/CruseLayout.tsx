@@ -1,6 +1,8 @@
 'use client';
 
-import { Box } from '@mui/material';
+import { useEffect, useState } from 'react';
+import { Box, SwipeableDrawer, Fab, useTheme, useMediaQuery } from '@mui/material';
+import { Widgets as WidgetsIcon } from '@mui/icons-material';
 import { AnimatePresence, motion } from 'framer-motion';
 import { useCruseStore } from '@/store/cruseStore';
 import { Header } from '@/components/Header';
@@ -18,6 +20,22 @@ export function CruseLayout() {
   const darkMode = useCruseStore((s) => s.darkMode);
   const hasWidget = widgetSchema !== null;
   const widgetColor = widgetSchema && !('_html' in widgetSchema) ? (widgetSchema.color || '#3b82f6') : null;
+
+  const theme = useTheme();
+  const isMobile = useMediaQuery(theme.breakpoints.down('md'));
+
+  const [drawerOpen, setDrawerOpen] = useState(false);
+
+  // Auto-open drawer when widget arrives on mobile, close when cleared
+  useEffect(() => {
+    if (isMobile) {
+      if (hasWidget) {
+        setDrawerOpen(true);
+      } else {
+        setDrawerOpen(false);
+      }
+    }
+  }, [isMobile, hasWidget]);
 
   return (
     <Box
@@ -71,32 +89,34 @@ export function CruseLayout() {
           zIndex: 1,
         }}
       >
-        {/* Widget panel (left) */}
-        <div data-tour="widget-area" style={{ alignSelf: 'stretch', display: hasWidget ? 'block' : 'none' }}>
-          <AnimatePresence mode="wait">
-            {hasWidget && (
-              <motion.div
-                key="widget-panel"
-                initial={{ width: 0, opacity: 0 }}
-                animate={{ width: 420, opacity: 1 }}
-                exit={{ width: 0, opacity: 0 }}
-                transition={{ type: 'spring', stiffness: 300, damping: 30 }}
-                style={{ flexShrink: 0, overflow: 'hidden' }}
-              >
-                <Box
-                  className="glass-panel"
-                  sx={{
-                    height: '100%',
-                    overflow: 'auto',
-                    p: 0,
-                  }}
+        {/* Widget panel (left) — desktop only */}
+        {!isMobile && (
+          <div data-tour="widget-area" style={{ alignSelf: 'stretch', display: hasWidget ? 'block' : 'none' }}>
+            <AnimatePresence mode="wait">
+              {hasWidget && (
+                <motion.div
+                  key="widget-panel"
+                  initial={{ width: 0, opacity: 0 }}
+                  animate={{ width: 420, opacity: 1 }}
+                  exit={{ width: 0, opacity: 0 }}
+                  transition={{ type: 'spring', stiffness: 300, damping: 30 }}
+                  style={{ flexShrink: 0, overflow: 'hidden' }}
                 >
-                  <WidgetCard />
-                </Box>
-              </motion.div>
-            )}
-          </AnimatePresence>
-        </div>
+                  <Box
+                    className="glass-panel"
+                    sx={{
+                      height: '100%',
+                      overflow: 'auto',
+                      p: 0,
+                    }}
+                  >
+                    <WidgetCard />
+                  </Box>
+                </motion.div>
+              )}
+            </AnimatePresence>
+          </div>
+        )}
 
         {/* Chat panel (right, fills remaining space) */}
         <Box
@@ -108,12 +128,68 @@ export function CruseLayout() {
             flexDirection: 'column',
             overflow: 'hidden',
             minWidth: 0,
+            position: 'relative',
           }}
         >
           <ChatPanel />
           <InputBar />
+
+          {/* Mobile FAB to reopen widget drawer */}
+          {isMobile && hasWidget && !drawerOpen && (
+            <Fab
+              color="primary"
+              size="medium"
+              onClick={() => setDrawerOpen(true)}
+              sx={{
+                position: 'absolute',
+                bottom: 72,
+                right: 16,
+                zIndex: 10,
+              }}
+            >
+              <WidgetsIcon />
+            </Fab>
+          )}
         </Box>
       </Box>
+
+      {/* Mobile widget bottom sheet */}
+      {isMobile && (
+        <SwipeableDrawer
+          anchor="bottom"
+          open={drawerOpen && hasWidget}
+          onOpen={() => setDrawerOpen(true)}
+          onClose={() => setDrawerOpen(false)}
+          disableSwipeToOpen
+          PaperProps={{
+            sx: {
+              maxHeight: '65vh',
+              borderRadius: '16px 16px 0 0',
+              overflow: 'auto',
+            },
+          }}
+        >
+          {/* Drag handle */}
+          <Box
+            sx={{
+              display: 'flex',
+              justifyContent: 'center',
+              pt: 1.5,
+              pb: 1,
+            }}
+          >
+            <Box
+              sx={{
+                width: 36,
+                height: 4,
+                borderRadius: 2,
+                bgcolor: 'grey.400',
+              }}
+            />
+          </Box>
+          <WidgetCard />
+        </SwipeableDrawer>
+      )}
 
       {/* Debug monitor drawer */}
       <DebugDrawer />

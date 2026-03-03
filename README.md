@@ -180,6 +180,18 @@ and renders.
 
 ---
 
+## One-Click Deploy
+
+| Platform | Button |
+|----------|--------|
+| **Docker** | `docker compose -f apps/cruse/docker-compose.yml up --build` |
+| **Render** | [![Deploy to Render](https://render.com/images/deploy-to-render-button.svg)](https://render.com/deploy) |
+| **Railway** | [![Deploy on Railway](https://railway.app/button.svg)](https://railway.app/template) |
+
+> See [`deploy/`](deploy/) for platform-specific configuration files.
+
+---
+
 ## Getting Started
 
 ### Prerequisites

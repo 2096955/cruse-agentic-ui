@@ -1,0 +1,8 @@
+[build]
+builder = "DOCKERFILE"
+dockerfilePath = "apps/cruse/Dockerfile.backend"
+
+[deploy]
+healthcheckPath = "/api/systems"
+restartPolicyType = "ON_FAILURE"
+restartPolicyMaxRetries = 3

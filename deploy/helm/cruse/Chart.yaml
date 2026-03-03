@@ -1,0 +1,13 @@
+apiVersion: v2
+name: cruse
+description: CRUSE (Context Reactive User Experience) - Agentic UI for Neuro SAN
+type: application
+version: 1.0.0
+appVersion: "2.0.0"
+keywords:
+  - ai
+  - agents
+  - neuro-san
+  - cruse
+maintainers:
+  - name: CRUSE Team
