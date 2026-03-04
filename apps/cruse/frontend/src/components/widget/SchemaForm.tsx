@@ -2,7 +2,7 @@
 
 import { useCallback, useMemo } from 'react';
 import Form from '@rjsf/mui';
-import type { RJSFSchema, UiSchema, RegistryWidgetsType, IChangeEvent, ObjectFieldTemplateProps } from '@rjsf/utils';
+import type { RJSFSchema, UiSchema, RegistryWidgetsType, ObjectFieldTemplateProps } from '@rjsf/utils';
 import validator from '@rjsf/validator-ajv8';
 import { motion } from 'framer-motion';
 import { SliderField } from '@/components/widget/fields/SliderField';
@@ -88,7 +88,7 @@ export function SchemaForm({ schema, formData, onChange }: SchemaFormProps) {
   const uiSchema = useMemo(() => buildUiSchema(schema), [schema]);
 
   const handleChange = useCallback(
-    (e: IChangeEvent) => {
+    (e: { formData?: Record<string, unknown> }) => {
       if (e.formData) {
         onChange(e.formData);
       }

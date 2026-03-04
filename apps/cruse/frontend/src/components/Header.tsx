@@ -29,8 +29,17 @@ import {
   History as HistoryIcon,
 } from '@mui/icons-material';
 import type { SelectChangeEvent } from '@mui/material';
-import { UserButton } from '@clerk/nextjs';
 import { useCruseStore } from '@/store/cruseStore';
+
+// Clerk is optional — UserButton only renders when Clerk is configured
+let UserButton: React.ComponentType<any> | null = null;
+try {
+  if (process.env.NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY) {
+    UserButton = require('@clerk/nextjs').UserButton;
+  }
+} catch {
+  // @clerk/nextjs not installed
+}
 import { RateLimitBadge } from '@/components/common/RateLimitBadge';
 import { SettingsDialog } from '@/components/settings/SettingsDialog';
 import { AdminDashboard } from '@/components/admin/AdminDashboard';
@@ -293,8 +302,8 @@ export function Header() {
         {/* Admin dashboard */}
         <AdminDashboard />
 
-        {/* User profile button (Clerk) */}
-        <UserButton afterSignOutUrl="/sign-in" />
+        {/* User profile button (Clerk) — only when configured */}
+        {UserButton && <UserButton afterSignOutUrl="/sign-in" />}
       </Toolbar>
     </AppBar>
     <SettingsDialog open={settingsOpen} onClose={() => setSettingsOpen(false)} />

@@ -27,27 +27,26 @@ interface WizardWidgetProps {
 export function WizardWidget({ definition }: WizardWidgetProps) {
   const { steps, title } = definition;
 
-  if (!steps || steps.length === 0) {
-    return <Typography color="text.secondary">No wizard steps configured.</Typography>;
-  }
-
+  // All hooks must be called before any early return (React rules of hooks)
   const [activeStep, setActiveStep] = useState(0);
   const [stepData, setStepData] = useState<Record<number, Record<string, unknown>>>({});
   const { sendMessage } = useWebSocket();
   const setWidgetSubmitted = useCruseStore((s) => s.setWidgetSubmitted);
 
-  const currentStep = steps[activeStep];
+  const safeSteps = steps ?? [];
+  const currentStep = safeSteps[activeStep];
   const isFirstStep = activeStep === 0;
-  const isLastStep = activeStep === steps.length - 1;
+  const isLastStep = activeStep === safeSteps.length - 1;
 
   const handleStepFormChange = useCallback(
     (formData: Record<string, unknown>) => {
+      if (!currentStep) return;
       setStepData((prev) => ({
         ...prev,
         [currentStep.stepIndex]: formData,
       }));
     },
-    [currentStep.stepIndex],
+    [currentStep],
   );
 
   const handleBack = useCallback(() => {
@@ -55,19 +54,23 @@ export function WizardWidget({ definition }: WizardWidgetProps) {
   }, []);
 
   const handleNext = useCallback(() => {
-    setActiveStep((prev) => Math.min(steps.length - 1, prev + 1));
-  }, [steps.length]);
+    setActiveStep((prev) => Math.min(safeSteps.length - 1, prev + 1));
+  }, [safeSteps.length]);
 
   const handleSubmit = useCallback(() => {
-    // Merge all step data into a single payload keyed by step title
     const allData: Record<string, unknown> = {};
-    for (const step of steps) {
+    for (const step of safeSteps) {
       const data = stepData[step.stepIndex] || {};
       allData[step.title] = data;
     }
     sendMessage('<wizard submitted>', allData);
     setWidgetSubmitted(true);
-  }, [steps, stepData, sendMessage, setWidgetSubmitted]);
+  }, [safeSteps, stepData, sendMessage, setWidgetSubmitted]);
+
+  // Early return AFTER all hooks
+  if (safeSteps.length === 0 || !currentStep) {
+    return <Typography color="text.secondary">No wizard steps configured.</Typography>;
+  }
 
   return (
     <Box sx={{ width: '100%' }}>
@@ -77,7 +80,7 @@ export function WizardWidget({ definition }: WizardWidgetProps) {
         alternativeLabel
         sx={{ mb: 2, pt: 1 }}
       >
-        {steps.map((step) => (
+        {safeSteps.map((step) => (
           <Step key={step.stepIndex}>
             <StepLabel>{step.title}</StepLabel>
           </Step>
@@ -158,7 +161,7 @@ export function WizardWidget({ definition }: WizardWidgetProps) {
         color="text.secondary"
         sx={{ mt: 1, display: 'block', textAlign: 'center' }}
       >
-        Step {activeStep + 1} of {steps.length} &mdash; {title}
+        Step {activeStep + 1} of {safeSteps.length} &mdash; {title}
       </Typography>
     </Box>
   );

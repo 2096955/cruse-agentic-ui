@@ -37,9 +37,11 @@ function computeTooltipPosition(
   placement: TourPlacement,
 ): { top: number; left: number } {
   if (!targetRect || placement === 'center') {
+    const h = typeof window !== 'undefined' ? window.innerHeight : 800;
+    const w = typeof window !== 'undefined' ? window.innerWidth : 1200;
     return {
-      top: window.innerHeight / 2 - 100,
-      left: window.innerWidth / 2 - TOOLTIP_WIDTH / 2,
+      top: h / 2 - 100,
+      left: w / 2 - TOOLTIP_WIDTH / 2,
     };
   }
 
