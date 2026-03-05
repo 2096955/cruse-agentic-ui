@@ -70,3 +70,27 @@ def decrypt_key(ciphertext: str) -> str:
     """
     f = _get_fernet()
     return f.decrypt(ciphertext.encode()).decode()
+
+
+def validate_encryption_config():
+    """Eagerly validate encryption configuration at startup.
+
+    Call this during application startup to fail fast if CRUSE_FERNET_KEY
+    is missing in production, rather than crashing on the first API key request.
+    """
+    _get_fernet()
+
+
+def get_key_version() -> int:
+    """Return the number of keys in the MultiFernet (for key_version tracking).
+
+    The newest key (used for encryption) is version = count.
+    """
+    f = _get_fernet()
+    return len(f._fernets)
+
+
+def reset_fernet():
+    """Reset the cached Fernet instance (for testing only)."""
+    global _fernet
+    _fernet = None

@@ -27,7 +27,7 @@ from fastapi import WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 
 from apps.cruse.backend.auth import get_current_user_id
-from apps.cruse.backend.database.engine import init_db
+from apps.cruse.backend.db.engine import init_db, dispose_db
 from apps.cruse.backend.log_capture import LogRingBuffer
 from apps.cruse.backend.models import ChatMessage
 from apps.cruse.backend.models import ServerEventType
@@ -97,10 +97,8 @@ async def create_session(body: SessionCreate, request: Request):
     setup happens on the first chat message instead.
     """
     try:
-        # Extract owner_id from the request body or auth header
-        owner_id = body.user_id
-        if not owner_id:
-            owner_id = await get_current_user_id(request)
+        # Always derive identity from JWT — never trust request body
+        owner_id = await get_current_user_id(request)
 
         # Check OpenFGA authorization if enabled (#95)
         from apps.cruse.backend.middleware.openfga_auth import check_network_access
@@ -111,6 +109,18 @@ async def create_session(body: SessionCreate, request: Request):
             )
 
         session_id = session_manager.create_session(body.agent_network)
+
+        # Persist conversation to DB for FK integrity
+        try:
+            from apps.cruse.backend.db.engine import get_session, ensure_user
+            await ensure_user(owner_id)
+            async with get_session() as db:
+                from apps.cruse.backend.db.repositories.conversation_repo import ConversationRepository
+                repo = ConversationRepository(db)
+                await repo.create(session_id, owner_id, body.agent_network)
+        except Exception:
+            logger.warning("Failed to persist conversation %s to DB", session_id, exc_info=True)
+
         timeout_manager.touch(session_id)
         theme = get_theme_for_network(body.agent_network)
         sample_queries = get_sample_queries_for_network(body.agent_network)
@@ -130,8 +140,9 @@ async def create_session(body: SessionCreate, request: Request):
 
 
 @app.delete("/api/session/{session_id}")
-async def delete_session(session_id: str):
+async def delete_session(session_id: str, request: Request):
     """Destroy an existing chat session."""
+    await get_current_user_id(request)  # Require authentication
     destroyed = session_manager.destroy_session(session_id)
     if not destroyed:
         raise HTTPException(status_code=404, detail="Session not found")
@@ -140,8 +151,9 @@ async def delete_session(session_id: str):
 
 
 @app.get("/api/sessions")
-async def list_sessions():
+async def list_sessions(request: Request):
     """List all active sessions."""
+    await get_current_user_id(request)  # Require authentication
     return {"sessions": session_manager.list_sessions()}
 
 
@@ -166,17 +178,22 @@ async def get_conversation_history(request: Request):
 
 
 @app.get("/api/sessions/{session_id}/messages")
-async def get_session_messages(session_id: str):
+async def get_session_messages(session_id: str, request: Request):
     """Load full message history for a conversation."""
-    from apps.cruse.backend.database.engine import AsyncSessionLocal
-    from apps.cruse.backend.database.repositories.message_repo import MessageRepo
-    async with AsyncSessionLocal() as db:
-        repo = MessageRepo(db)
-        messages = await repo.list_for_session(session_id)
-        return {"messages": [
-            {"id": m.id, "role": m.role, "content": m.content, "timestamp": m.timestamp.isoformat()}
-            for m in messages
-        ]}
+    await get_current_user_id(request)  # Require authentication
+    try:
+        from apps.cruse.backend.db.engine import get_session
+        from apps.cruse.backend.db.repositories.message_repo import MessageRepository
+        async with get_session() as db:
+            repo = MessageRepository(db)
+            messages = await repo.list_for_conversation(session_id)
+            return {"messages": [
+                {"id": m.id, "role": m.role, "content": m.content, "timestamp": m.created_at.isoformat()}
+                for m in messages
+            ]}
+    except RuntimeError:
+        # DB not initialized — return empty
+        return {"messages": []}
 
 
 ALLOWED_UPLOAD_TYPES = {".jpg", ".jpeg", ".png", ".gif", ".webp", ".pdf", ".txt", ".csv"}
@@ -214,6 +231,8 @@ async def upload_files(request: Request, files: list[UploadFile]):
 async def store_api_key(request: Request):
     """Store an encrypted API key for a user."""
     user_id = await get_current_user_id(request)
+    from apps.cruse.backend.db.engine import ensure_user
+    await ensure_user(user_id)
     body = await request.json()
     provider = body.get("provider", "")
     key = body.get("key", "")
@@ -222,22 +241,21 @@ async def store_api_key(request: Request):
         raise HTTPException(status_code=400, detail="Provider and key are required")
 
     try:
-        from apps.cruse.backend.encryption import encrypt_key
+        from apps.cruse.backend.encryption import encrypt_key, get_key_version
         encrypted = encrypt_key(key)
+        key_ver = get_key_version()
     except Exception:
         logger.exception("Failed to encrypt API key")
         raise HTTPException(status_code=500, detail="Failed to encrypt key")
 
-    from apps.cruse.backend.database.engine import AsyncSessionLocal
-    async with AsyncSessionLocal() as db:
-        from apps.cruse.backend.database.models import ApiKey
-        from sqlalchemy import select, delete
-        # Upsert: delete existing key for this provider, then insert new one
-        await db.execute(
-            delete(ApiKey).where(ApiKey.user_id == user_id, ApiKey.provider == provider)
-        )
-        db.add(ApiKey(user_id=user_id, provider=provider, encrypted_key=encrypted))
-        await db.commit()
+    try:
+        from apps.cruse.backend.db.engine import get_session
+        from apps.cruse.backend.db.repositories.api_key_repo import ApiKeyRepository
+        async with get_session() as db:
+            repo = ApiKeyRepository(db)
+            await repo.store(user_id, provider, encrypted, key_version=key_ver)
+    except RuntimeError:
+        raise HTTPException(status_code=503, detail="Database unavailable")
 
     return {"status": "stored", "provider": provider}
 
@@ -247,19 +265,19 @@ async def list_api_keys(request: Request):
     """List stored API keys for a user (shows last 4 chars only)."""
     user_id = await get_current_user_id(request)
 
-    from apps.cruse.backend.database.engine import AsyncSessionLocal
-    from apps.cruse.backend.database.models import ApiKey
-    from apps.cruse.backend.encryption import decrypt_key
-    from sqlalchemy import select
-
-    async with AsyncSessionLocal() as db:
-        result = await db.execute(select(ApiKey).where(ApiKey.user_id == user_id))
-        keys = result.scalars().all()
-
-    return {"keys": [
-        {"provider": k.provider, "last_four": decrypt_key(k.encrypted_key)[-4:]}
-        for k in keys
-    ]}
+    try:
+        from apps.cruse.backend.db.engine import get_session
+        from apps.cruse.backend.db.repositories.api_key_repo import ApiKeyRepository
+        from apps.cruse.backend.encryption import decrypt_key
+        async with get_session() as db:
+            repo = ApiKeyRepository(db)
+            keys = await repo.list_for_user(user_id)
+        return {"keys": [
+            {"provider": k.provider, "last_four": decrypt_key(k.encrypted_key)[-4:]}
+            for k in keys
+        ]}
+    except RuntimeError:
+        return {"keys": []}
 
 
 @app.delete("/api/keys/{provider}")
@@ -267,17 +285,96 @@ async def delete_api_key(provider: str, request: Request):
     """Delete a stored API key."""
     user_id = await get_current_user_id(request)
 
-    from apps.cruse.backend.database.engine import AsyncSessionLocal
-    from apps.cruse.backend.database.models import ApiKey
-    from sqlalchemy import delete
-
-    async with AsyncSessionLocal() as db:
-        await db.execute(
-            delete(ApiKey).where(ApiKey.user_id == user_id, ApiKey.provider == provider)
-        )
-        await db.commit()
+    try:
+        from apps.cruse.backend.db.engine import get_session
+        from apps.cruse.backend.db.repositories.api_key_repo import ApiKeyRepository
+        async with get_session() as db:
+            repo = ApiKeyRepository(db)
+            await repo.delete(user_id, provider)
+    except RuntimeError:
+        raise HTTPException(status_code=503, detail="Database unavailable")
 
     return {"status": "deleted", "provider": provider}
+
+
+# ─── Health, Preferences, Feedback ────────────────────────────────
+
+
+@app.get("/api/health")
+async def health_check():
+    """Health check with DB connectivity test (5s timeout)."""
+    result = {"status": "ok", "db": "unknown"}
+    try:
+        async with asyncio.timeout(5.0):
+            from apps.cruse.backend.db.engine import get_session
+            from sqlalchemy import text
+            async with get_session() as db:
+                await db.execute(text("SELECT 1"))
+            result["db"] = "connected"
+    except Exception as exc:
+        result["db"] = f"error: {type(exc).__name__}"
+        result["status"] = "degraded"
+    return result
+
+
+@app.get("/api/preferences")
+async def get_preferences(request: Request):
+    """Get user preferences."""
+    user_id = await get_current_user_id(request)
+    try:
+        from apps.cruse.backend.db.engine import get_session
+        from apps.cruse.backend.db.repositories.preference_repo import PreferenceRepository
+        async with get_session() as db:
+            repo = PreferenceRepository(db)
+            pref = await repo.get(user_id)
+            return {"settings": pref.settings if pref else {}}
+    except RuntimeError:
+        return {"settings": {}}
+
+
+@app.put("/api/preferences")
+async def update_preferences(request: Request):
+    """Update user preferences."""
+    user_id = await get_current_user_id(request)
+    from apps.cruse.backend.db.engine import ensure_user
+    await ensure_user(user_id)
+    body = await request.json()
+    settings = body.get("settings", {})
+
+    try:
+        from apps.cruse.backend.db.engine import get_session
+        from apps.cruse.backend.db.repositories.preference_repo import PreferenceRepository
+        async with get_session() as db:
+            repo = PreferenceRepository(db)
+            await repo.upsert(user_id, settings)
+        return {"status": "saved"}
+    except RuntimeError:
+        raise HTTPException(status_code=503, detail="Database unavailable")
+
+
+@app.post("/api/feedback")
+async def submit_feedback(request: Request):
+    """Submit feedback on a message."""
+    user_id = await get_current_user_id(request)
+    from apps.cruse.backend.db.engine import ensure_user
+    await ensure_user(user_id)
+    body = await request.json()
+    message_id = body.get("message_id", "")
+    rating = body.get("rating", 0)
+    comment = body.get("comment")
+
+    if not message_id or rating not in (-1, 1):
+        raise HTTPException(status_code=400, detail="message_id and rating (-1 or 1) are required")
+
+    try:
+        from apps.cruse.backend.db.engine import get_session
+        from apps.cruse.backend.db.repositories.feedback_repo import FeedbackRepository
+        async with get_session() as db:
+            repo = FeedbackRepository(db)
+            await repo.create_message_feedback(message_id, user_id, rating, comment)
+        return {"status": "submitted"}
+    except RuntimeError:
+        raise HTTPException(status_code=503, detail="Database unavailable")
 
 
 # ─── HOCON Editor Endpoints (#10) ─────────────────────────────────
@@ -305,6 +402,7 @@ async def read_hocon(agent_network: str):
 @app.put("/api/hocon/{agent_network:path}")
 async def write_hocon(agent_network: str, request: Request):
     """Update a HOCON configuration file (admin only)."""
+    await get_current_user_id(request)  # Require authentication
     agent_ref = agent_network if agent_network.endswith(".hocon") else agent_network + ".hocon"
     file_path = os.path.join("registries", agent_ref)
 
@@ -404,6 +502,11 @@ async def websocket_chat(websocket: WebSocket, session_id: str):
                         await websocket.close(code=4001, reason="Authentication failed")
                         return
             logger.info("WebSocket authenticated user %s for session %s", user_id, session_id)
+            try:
+                from apps.cruse.backend.db.engine import ensure_user
+                await ensure_user(user_id)
+            except Exception:
+                pass
         else:
             # Not an auth message — treat it as the first chat message
             if AUTH_REQUIRED:
@@ -456,9 +559,13 @@ async def websocket_chat(websocket: WebSocket, session_id: str):
             timeout_manager.touch(session_id)
 
             # Pass db_session for message persistence (#76)
-            from apps.cruse.backend.database.engine import AsyncSessionLocal
-            async with AsyncSessionLocal() as db_session:
-                await process_chat_message(websocket, cruse_session, user_input, log_buffer, db_session)
+            try:
+                from apps.cruse.backend.db.engine import get_session
+                async with get_session() as db_session:
+                    await process_chat_message(websocket, cruse_session, user_input, log_buffer, db_session)
+            except RuntimeError:
+                # DB not available — process without persistence
+                await process_chat_message(websocket, cruse_session, user_input, log_buffer)
 
             # Send updated rate limit info after processing (#72)
             updated_info = rate_limiter.get_remaining(user_id)
@@ -481,12 +588,24 @@ async def websocket_chat(websocket: WebSocket, session_id: str):
 async def startup():
     """Start background tasks and warm caches."""
     logger.info("CRUSE Next-Gen backend starting...")
-    await init_db()
+    try:
+        await init_db()
+    except Exception:
+        logger.error("Database initialization failed; running in degraded mode", exc_info=True)
+
+    # Validate encryption config eagerly (#73)
+    try:
+        from apps.cruse.backend.encryption import validate_encryption_config
+        validate_encryption_config()
+    except Exception:
+        logger.warning("Encryption config invalid; BYOK features will be unavailable", exc_info=True)
+
     # Attach the log ring buffer to the root logger for debug streaming
     log_buffer.setFormatter(logging.Formatter("%(message)s"))
     logging.getLogger().addHandler(log_buffer)
     await timeout_manager.start()
     await rate_limiter.start()
+    await rate_limiter.seed_all_from_db()
 
     # Warm the expensive caches in a background thread so the first
     # request doesn't pay the full manifest-parsing cost (~1-3 s).
@@ -510,3 +629,4 @@ async def shutdown():
     await rate_limiter.stop()
     for info in session_manager.list_sessions():
         session_manager.destroy_session(info["session_id"])
+    await dispose_db()

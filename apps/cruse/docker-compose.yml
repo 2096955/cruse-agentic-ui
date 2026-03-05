@@ -1,6 +1,22 @@
 version: "3.8"
 
 services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: cruse
+      POSTGRES_USER: cruse
+      POSTGRES_PASSWORD: ${CRUSE_DB_PASSWORD:-changeme}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    expose:
+      - "5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U cruse"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
   backend:
     build:
       context: ../../
@@ -14,11 +30,16 @@ services:
       - OPENAI_API_KEY=${OPENAI_API_KEY}
       - ANTHROPIC_API_KEY=${ANTHROPIC_API_KEY:-}
       - GOOGLE_API_KEY=${GOOGLE_API_KEY:-}
+      - CRUSE_DATABASE_URL=postgresql+asyncpg://cruse:${CRUSE_DB_PASSWORD:-changeme}@db:5432/cruse
+      - CRUSE_FERNET_KEY=${CRUSE_FERNET_KEY:-}
+    depends_on:
+      db:
+        condition: service_healthy
     volumes:
       - ../../registries:/app/registries:ro
       - ../../coded_tools:/app/coded_tools:ro
     healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:5001/api/systems"]
+      test: ["CMD", "curl", "-f", "http://localhost:5001/api/health"]
       interval: 30s
       timeout: 10s
       retries: 3
@@ -37,3 +58,6 @@ services:
       backend:
         condition: service_healthy
     restart: unless-stopped
+
+volumes:
+  pgdata:

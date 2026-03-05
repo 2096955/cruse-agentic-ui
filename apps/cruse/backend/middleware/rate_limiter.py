@@ -141,13 +141,72 @@ class RateLimiter:
             self._counters[user_id] = _UserCounter(count, window_start, max_requests)
 
     async def _flush_loop(self) -> None:
-        """Periodically log rate limit stats (database flush placeholder)."""
+        """Periodically flush in-memory counters to the database."""
         while True:
             await asyncio.sleep(FLUSH_INTERVAL_SECONDS)
-            with self._lock:
-                active_users = len(self._counters)
-                total_requests = sum(c.count for c in self._counters.values())
-            logger.debug("Rate limiter: %d active users, %d total requests", active_users, total_requests)
+            try:
+                await self._flush_to_db()
+            except Exception:
+                logger.warning("Rate limiter DB flush failed", exc_info=True)
+
+    async def _flush_to_db(self) -> None:
+        """Flush in-memory counters to the database for persistence."""
+        from apps.cruse.backend.db.engine import get_session_factory
+
+        factory = get_session_factory()
+        if factory is None:
+            logger.debug("Rate limiter: no DB session factory, skipping flush")
+            return
+
+        with self._lock:
+            snapshot = {
+                uid: (c.count, c.max_requests)
+                for uid, c in self._counters.items()
+            }
+
+        if not snapshot:
+            return
+
+        try:
+            from apps.cruse.backend.db.repositories.usage_repo import UsageRepository
+            async with factory() as session:
+                repo = UsageRepository(session)
+                for user_id, (count, max_req) in snapshot.items():
+                    await repo.sync_from_memory(user_id, count, max_req)
+                await session.commit()
+            logger.debug("Rate limiter: flushed %d counters to DB", len(snapshot))
+        except Exception:
+            logger.warning("Rate limiter: DB flush error", exc_info=True)
+
+    async def seed_all_from_db(self) -> None:
+        """Load existing counters from DB on startup for crash recovery."""
+        from apps.cruse.backend.db.engine import get_session_factory
+
+        factory = get_session_factory()
+        if factory is None:
+            return
+
+        try:
+            from apps.cruse.backend.db.models import DailyUsage
+            from sqlalchemy import select
+            from datetime import date
+
+            async with factory() as session:
+                today = datetime.now(timezone.utc).date()
+                result = await session.execute(
+                    select(DailyUsage).where(DailyUsage.usage_date == today)
+                )
+                rows = result.scalars().all()
+                with self._lock:
+                    for row in rows:
+                        self._counters[row.user_clerk_id] = _UserCounter(
+                            count=row.request_count,
+                            window_start=datetime.combine(row.usage_date, datetime.min.time(), tzinfo=timezone.utc),
+                            max_requests=row.max_requests,
+                        )
+                logger.info("Rate limiter: seeded %d counters from DB", len(rows))
+        except Exception:
+            logger.warning("Rate limiter: DB seed failed, starting fresh", exc_info=True)
 
 
 # Singleton instance

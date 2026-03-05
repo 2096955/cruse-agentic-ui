@@ -76,10 +76,9 @@ async def process_chat_message(
     # ── Persist user message to DB ──
     if db_session is not None:
         try:
-            from apps.cruse.backend.database.repositories.message_repo import MessageRepo
-            repo = MessageRepo(db_session)
+            from apps.cruse.backend.db.repositories.message_repo import MessageRepository
+            repo = MessageRepository(db_session)
             await repo.create(cruse_session.session_id, "user", user_input)
-            await db_session.commit()
         except Exception:
             logger.warning("Failed to persist user message for session %s", cruse_session.session_id, exc_info=True)
 
@@ -88,7 +87,7 @@ async def process_chat_message(
         # Send periodic keepalive pings and drain debug queues every 2 seconds
         # to provide real-time visibility during long agent processing chains.
         t_bridge_start = time.time()
-        print(f"[TIMING] process_chat_message: dispatching to thread pool", flush=True)
+        logger.debug("process_chat_message: dispatching to thread pool")
         chat_task = asyncio.ensure_future(asyncio.to_thread(cruse_session.chat, user_input))
 
         poll_count = 0
@@ -96,7 +95,7 @@ async def process_chat_message(
             await asyncio.sleep(2)
             poll_count += 1
             elapsed = time.time() - t_bridge_start
-            print(f"[TIMING] poll #{poll_count}, elapsed={elapsed:.1f}s, task.done={chat_task.done()}", flush=True)
+            logger.debug("poll #%d, elapsed=%.1fs, task.done=%s", poll_count, elapsed, chat_task.done())
             if not chat_task.done():
                 await _drain_debug_events(websocket, cruse_session, log_buffer)
                 await send_event(
@@ -106,7 +105,7 @@ async def process_chat_message(
                 )
 
         response = chat_task.result()
-        print(f"[TIMING] process_chat_message: chat completed in {time.time() - t_bridge_start:.2f}s", flush=True)
+        logger.debug("process_chat_message: chat completed in %.2fs", time.time() - t_bridge_start)
 
         # Final drain to catch any remaining debug messages
         await _drain_debug_events(websocket, cruse_session, log_buffer)
@@ -132,6 +131,27 @@ async def process_chat_message(
         # If no gui block was emitted, explicitly clear any stale widget (#90)
         if not has_gui_block:
             await send_event(websocket, ServerEventType.WIDGET_SCHEMA, {"display": False})
+
+        # ── Persist assistant message to DB ──
+        if db_session is not None:
+            try:
+                # Reconstruct full assistant text from say blocks
+                assistant_text = "\n".join(content for kind, content in blocks if kind == "say")
+                if assistant_text:
+                    from apps.cruse.backend.db.repositories.message_repo import MessageRepository
+                    repo = MessageRepository(db_session)
+                    widget_meta = None
+                    for kind, content in blocks:
+                        if kind == "gui_json":
+                            widget_meta = content
+                            break
+                    await repo.create(
+                        cruse_session.session_id, "assistant", assistant_text,
+                        metadata={"widget_schema": widget_meta} if widget_meta else None,
+                    )
+            except Exception:
+                logger.warning("Failed to persist assistant message for session %s",
+                               cruse_session.session_id, exc_info=True)
 
     except asyncio.TimeoutError:
         logger.warning("Chat message timed out for session %s", cruse_session.session_id)
